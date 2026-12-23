@@ -188,7 +188,11 @@ function card(x, cls) {
   } else if (y === 'n') {
     s.append(rich(el('div', 'plain'), x.p));
   } else {
-    if (x.s) s.append(el('p', 'why dim', x.s));
+    if (x.s) {                            // пояснение — три строки, чтобы сразу был виден сам ответ; нажатие раскрывает
+      const p = el('p', 'why dim', x.s);
+      p.addEventListener('click', () => { p.classList.toggle('open'); fit(s); });
+      s.append(p);
+    }
     if (x.f) {
       const dl = el('dl');
       for (const [k, v] of x.f) if (k) dl.append(el('dt', '', k), el('dd', '', v)); else dl.append(el('dd', 'wide', v));
@@ -228,6 +232,8 @@ function card(x, cls) {
   return c;
 }
 
+const fit = s => s.classList.toggle('long', s.scrollHeight > s.clientHeight + 1);      // длинная карточка листается пальцем
+
 // ---------- показ ----------
 function render() {
   clearTimeout(ending);
@@ -243,7 +249,7 @@ function render() {
   const c = card(x, 'top');
   stage.append(c);
   const s = c.querySelector('.scroll');
-  s.classList.toggle('long', s.scrollHeight > s.clientHeight + 1);
+  fit(s);
   drag(c, s, x);
   const names = NAMES[kind(x)];
   $('acts').classList.toggle('two', !names.left || !names.up);
@@ -378,10 +384,10 @@ function drag(c, s, x) {
   const stop = e => { e.stopPropagation(); e.preventDefault(); };
   c.addEventListener('pointerup', end);
   c.addEventListener('pointercancel', end);
-  // Длинная карточка листается пальцем сама; взмах вверх у нижнего края текста — тоже «править».
-  if (s.classList.contains('long') && names.up) {
+  // Взмах вверх у нижнего края длинного текста — тоже «править».
+  if (names.up) {
     let from = null;
-    s.addEventListener('touchstart', e => { from = s.scrollTop + s.clientHeight >= s.scrollHeight - 2 ? e.touches[0].clientY : null; }, { passive: true });
+    s.addEventListener('touchstart', e => { from = s.classList.contains('long') && s.scrollTop + s.clientHeight >= s.scrollHeight - 2 ? e.touches[0].clientY : null; }, { passive: true });
     s.addEventListener('touchend', e => { if (from !== null && from - e.changedTouches[0].clientY > high) go('up'); from = null; }, { passive: true });
   }
 }

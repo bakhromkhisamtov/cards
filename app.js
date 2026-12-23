@@ -1,11 +1,16 @@
 // Карточки: вправо — согласовать, влево — отклонить, вверх — править.
-// Содержимое приходит в адресе после «#» и уходит только в Telegram (sendData): другие адреса закрыты политикой страницы.
+// Содержимое приходит в адресе после «#» и уходит только в Telegram: другие адреса закрыты политикой страницы.
+// Решение уходит сразу, через второго бота (курьера). Его нет или нет связи — одним ответом, когда страницу закрывают (sendData).
 'use strict';
 
 const tg = window.Telegram && window.Telegram.WebApp;
 const $ = id => document.getElementById(id);
-const LIMIT = 4096;                       // байт в одном ответе боту (предел Telegram)
+const LIMIT = 3950;                       // байт решений в одном ответе боту (предел Telegram — 4096)
 const WAIT = 4000;                        // мс до автоматической отправки: успеть отменить последний свайп
+const HOLD = 3000;                        // мс: переданное сразу решение ещё можно вернуть; исполняет его Джарвис на полторы секунды позже
+const PATIENCE = 8000;                    // мс: сколько ждём ответа Telegram, прежде чем повторить
+const GAP = 1000;                         // мс между письмами: чаще раза в секунду Telegram просит не писать
+const LOST = 180000;                      // мс: решения дошли, а кнопка всё та же — значит, до Джарвиса они не добрались
 const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит'], ['own', 'Своя причина']];
 const QUICK = ['Короче', 'Проще', 'Без имени', 'Вежливее'];
 const NAMES = {                           // подписи действий: карточка, напоминание, неактуальные
@@ -114,33 +119,101 @@ function read() {
 
 // ---------- состояние ----------
 let base = '', total = 0, items = [];
-let log = [];                             // решения по порядку: {x, act, extra}
+let log = [];                             // решения по порядку: {x, act, extra}; at — когда отдали курьеру, ok — дошло, lot — согласовано списком
+let offs = [];                            // отмены решений, которые курьер уже взял
 let picked = {};                          // выбранный вариант ответа по карточке
 let ending = 0;                           // таймер автоматической отправки
 let sent = false;
 
 const kind = x => x.y || 'c';
 const left = () => { const seen = new Set(log.map(r => r.x.k)); return items.filter(x => !seen.has(x.k)); };
-const answer = rows => JSON.stringify({ d: rows.map(r => [r.x.k, r.act, r.x.d, ...r.extra]) });
+const line = r => [r.x.k, r.act, r.x.d, ...r.extra];
+const answer = rows => JSON.stringify({ d: rows.map(line) });
+const waiting = () => [...offs, ...log].filter(r => !r.ok);                // ещё не у Джарвиса
 const size = s => new TextEncoder().encode(s).length;
+const pause = ms => new Promise(f => setTimeout(f, ms));
 const buzz = (kind_, how) => { try { tg.HapticFeedback[kind_](how); } catch (e) { /* на компьютере вибрации нет */ } };
 
-// Закрыли окно, не отправив, — решения не пропадают: при следующем открытии те же карточки уже решены.
+function add(...recs) {                   // решение принято: запомнить и сразу отдать курьеру
+  log.push(...recs);
+  told = false;
+  pump();
+  save();
+}
+
+// Закрыли окно, не отправив, — решения не пропадают: при следующем открытии те же карточки уже решены. Дошедшие до Джарвиса помним,
+// пока открывают ту же кнопку: в новой карточка появляется, только если вернулась. Новой кнопки давно нет — письма курьера потерялись,
+// и решения уйдут по-старому, одним ответом.
 const KEEP = 'cards';
 function save() {
+  const rest = waiting().length;
   try {
-    if (log.length && !sent) localStorage.setItem(KEEP, answer(log)); else localStorage.removeItem(KEEP);
+    if (rest || mark && log.length) localStorage.setItem(KEEP, JSON.stringify({ s: mark, t: Date.now(), d: log.map(line), ok: log.map(r => r.ok ? 1 : 0) }));
+    else localStorage.removeItem(KEEP);
   } catch (e) { /* хранилище может быть выключено */ }
-  if (tg) try { log.length && !sent ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation(); } catch (e) { /* старый Telegram */ }
+  if (tg) try { rest ? tg.enableClosingConfirmation() : tg.disableClosingConfirmation(); } catch (e) { /* старый Telegram */ }
 }
 function restore() {
   try {
-    for (const [k, act, d, ...extra] of JSON.parse(localStorage.getItem(KEEP) || '{"d":[]}').d) {
-      const x = items.find(i => i.k === k && i.d === d);
-      if (x) log.push({ x, act, extra });
-    }
+    const was = JSON.parse(localStorage.getItem(KEEP) || '{"d":[]}'), got = was.ok || [], same = !!mark && was.s === mark;
+    const lost = same && got.includes(1) && Date.now() - was.t > LOST;
+    if (lost) post = null;
+    was.d.forEach(([k, act, d, ...extra], i) => {
+      const x = items.find(i => i.k === k && i.d === d), ok = !!got[i] && !lost;
+      if (x && (!got[i] || same)) log.push({ x, act, extra, ok, at: 0 });
+    });
   } catch (e) { log = []; }
+  pump();
 }
+
+// ---------- курьер ----------
+let post = null;                          // [ключ второго бота, бот Джарвиса, ключ этой кнопки]; null — решения уходят, когда закроют страницу
+let mark = '';                            // ключ этой кнопки: по нему видно, что открыли ту же
+let busy = false, told = true, gone = 0;  // письмо в пути; Джарвис знает, что страницу закрыли; когда ушло последнее письмо
+const load = Date.now();
+let count = 0;
+
+// Номер письма: повтор и опоздавшее Джарвис узнаёт по нему — в более позднем письме уже есть всё, что не дошло.
+const letter = rows => ({ s: mark, n: [load, ++count], d: rows.map(line) });
+async function mail(body) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), PATIENCE);
+  try {                                   // keepalive: письмо доходит, даже если окно уже закрыли
+    const r = await fetch(`https://api.telegram.org/bot${post[0]}/sendMessage`, { method: 'POST', keepalive: true, signal: stop.signal,
+      body: new URLSearchParams({ chat_id: '@' + post[1], text: JSON.stringify(body), disable_notification: 'true' }) });
+    return await r.json();
+  } catch (e) { return {}; } finally { clearTimeout(timer); }
+}
+function batch() {                        // недошедшие решения, сколько помещается в одно письмо
+  const rows = [];
+  for (const r of waiting()) {
+    if (rows.length && size(answer([...rows, r])) > LIMIT) break;
+    rows.push(r);
+  }
+  return rows;
+}
+async function pump() {                   // по одному письму за раз: порядок решений сохраняется, быстрые свайпы едут вместе
+  if (!post || busy || !waiting().length) return;
+  busy = true;
+  if (gone + GAP > Date.now()) await pause(gone + GAP - Date.now());
+  const rows = batch(), body = letter(rows);
+  for (const r of rows) r.at = r.at || Date.now();
+  for (let n = 1; post && rows.length; n++) {
+    gone = Date.now();
+    const a = await mail(body);
+    if (a.ok) { for (const r of rows) r.ok = true; break; }
+    if (a.error_code && a.error_code !== 429 && a.error_code < 500) post = null;      // курьеру закрыли доступ: остальное — одним ответом
+    else await pause(a.parameters && a.parameters.retry_after ? a.parameters.retry_after * 1000 : Math.min(n * 1500, 9000));
+  }
+  busy = false;
+  save();
+  pump();
+}
+function bye() {                          // окно закрывают: итог нужен сразу, а недошедшее — ещё одним письмом
+  if (!post || told) return null;
+  told = true;
+  return mail({ ...letter(batch()), e: 1 });
+}
+const fresh = r => !r.ok || Date.now() - r.at < HOLD;                      // решение ещё можно вернуть
 
 // ---------- карточка ----------
 function when(a) {
@@ -260,19 +333,25 @@ function render() {
   status();
 }
 
+let fade = 0;                             // таймер: решение больше не вернуть
 function status() {                       // строка под карточкой: что решено по предыдущей — всегда с её именем
   const a = $('after'), x = left()[0], last = log[log.length - 1];
+  clearTimeout(fade);
   a.replaceChildren();
   if (!x) return;
   if (last) {
-    const y = kind(last.x), p = el('p'), was = el('span', 'was dim'), back = el('button', 'link', 'Вернуть');
-    const what = { a: { c: 'согласовано', n: 'прочитано', s: 'Неактуальные закрою' }[y], r: { c: 'отклонено', n: 'прочитано', s: 'Оставлено' }[y],
-      e: y === 'n' ? 'поручено' : 'перепишу', t: 'отправлю ваш текст', l: 'вернётся через 2 часа' }[last.act];
-    if (y !== 's') was.append(el('span', 'name', last.x.h));
+    const y = kind(last.x), p = el('p'), was = el('span', 'was dim'), back = el('button', 'link', 'Вернуть'), can = fresh(last), now = !can;
+    const what = { a: { c: now ? 'исполняю' : 'согласовано', n: 'прочитано', s: now ? 'Неактуальные закрываю' : 'Неактуальные закрою' }[y],
+      r: { c: 'отклонено', n: 'прочитано', s: 'Оставлено' }[y], e: y === 'n' ? 'поручено' : now ? 'переписываю' : 'перепишу',
+      t: now ? 'отправляю ваш текст' : 'отправлю ваш текст', l: 'вернётся через 2 часа' }[last.act];
+    if (y !== 's') was.append(el('span', 'name', last.lot ? `Напоминания: ${log.filter(r => r.lot === last.lot).length}` : last.x.h));
     was.append(el('span', '', y === 's' ? what : ' — ' + what));
     back.addEventListener('click', undo);
-    p.append(was, back);
+    p.append(was);
+    if (can) p.append(back);
     a.append(p);
+    const wait = () => { fade = setTimeout(() => fresh(last) ? wait() : status(), 300); };
+    if (can && post) wait();
   }
   const same = group(x);
   if (same.length > 1) {
@@ -296,9 +375,8 @@ function decide(act, ...extra) {
     if (x.o) extra = extra[1] ? [picked[x.k], 1] : [picked[x.k]];
   }
   const rec = { x, act, extra };
-  if (size(answer([...log, rec])) > LIMIT) { back(); note('Ответ получился длинным: сначала отправьте принятые решения — «Готово»'); return false; }
-  log.push(rec);
-  save();
+  if (size(answer([...waiting(), rec])) > LIMIT) { back(); note('Ответ получился длинным: сначала отправьте принятые решения — «Готово»'); return false; }
+  add(rec);
   const c = $('stage').querySelector('.card.top');
   if (c) {
     c.classList.remove('drag', 'top');
@@ -312,9 +390,12 @@ function decide(act, ...extra) {
   return true;
 }
 function undo() {
-  const r = log.pop();
-  if (!r) return;
-  save();
+  const last = log[log.length - 1];
+  if (!last || !fresh(last)) return;
+  const off = last.lot ? log.filter(r => r.lot === last.lot) : [last];
+  log = log.filter(r => !off.includes(r));
+  offs.push(...off.filter(r => r.at).map(r => ({ x: r.x, act: 'u', extra: [] })));      // курьер его уже взял — отменяем вдогонку
+  add();
   render();
 }
 function back() {                         // вернуть карточку на место
@@ -325,7 +406,7 @@ function back() {                         // вернуть карточку н�
   c.querySelectorAll('.stamp').forEach(s => { s.style.opacity = 0; });
 }
 function shake() { back(); buzz('notificationOccurred', 'warning'); }
-function note(text) { $('after').replaceChildren(el('p', 'hint', text)); }
+function note(text) { clearTimeout(fade); $('after').replaceChildren(el('p', 'hint', text)); }
 
 // ---------- жесты ----------
 function drag(c, s, x) {
@@ -425,8 +506,8 @@ function edit(x) {
     const text = area.value.trim();
     if (!text) { focus(); return; }
     const val = mode === 't' ? tagged(text, x.o ? x.o.join('\n') : x.p) : text;
-    if (size(answer([...log, { x, act: mode, extra: [val] }])) > LIMIT) {
-      err.textContent = log.length ? 'Не поместится вместе с остальными решениями: сначала отправьте их — «Готово».' : 'Слишком длинно для отправки отсюда: сократите или опишите правку словами.';
+    if (size(answer([...waiting(), { x, act: mode, extra: [val] }])) > LIMIT) {
+      err.textContent = waiting().length ? 'Не поместится вместе с остальными решениями: сначала отправьте их — «Готово».' : 'Слишком длинно для отправки отсюда: сократите или опишите правку словами.';
       err.hidden = false;
       return;
     }
@@ -493,7 +574,7 @@ function explain(x) {                     // своими словами: на �
   const area = el('textarea'), err = el('p', 'err');
   const ok = button('Отклонить', 'main', () => {
     const text = area.value.trim();
-    if (size(answer([...log, { x, act: 'r', extra: ['own', text] }])) > LIMIT) {
+    if (size(answer([...waiting(), { x, act: 'r', extra: ['own', text] }])) > LIMIT) {
       err.textContent = 'Не поместится вместе с остальными решениями: сократите или сначала отправьте их — «Готово».';
       err.hidden = false;
       return;
@@ -523,10 +604,10 @@ function all(same) {
   for (const x of same) { const li = el('li'); li.append(el('b', '', x.h), rich(el('div', 'plain'), x.p)); ul.append(li); }
   sheet(el('h2', '', `Согласовать все: ${same.length}`), ul, row(button('Отмена', '', close), button('Согласовать', 'main', () => {
     close();
-    for (const x of same) log.push({ x, act: 'a', extra: [] });
-    if (size(answer(log)) > LIMIT) log.splice(-same.length);
-    save();
+    const recs = same.map(x => ({ x, act: 'a', extra: [], lot: same[0].k })), fits = size(answer([...waiting(), ...recs])) <= LIMIT;
+    if (fits) add(...recs);
     render();
+    if (!fits) note('Ответ получился длинным: сначала отправьте принятые решения — «Готово»');
   })));
 }
 
@@ -549,26 +630,42 @@ function finish(early) {
   for (const k in n) { const r = el('tr'); r.append(el('td', '', k), el('td', '', n[k])); b.append(r); }
   t.append(b);
   const more = left().filter(x => kind(x) !== 's').length + total - items.length, w = el('div', 'wait'), i = el('i');
+  const now = !!post || !waiting().length, time = now ? HOLD : WAIT;         // решения уже у Джарвиса или едут к нему
+  const other = early ? button('Продолжить', '', render) : fresh(log[log.length - 1]) ? button('Вернуть', '', undo) : null;
+  i.style.animationDuration = time + 'ms';
   w.append(i);
   e.append(el('h1', '', 'Решения приняты'), t);
+  if (now) e.append(el('p', 'dim', 'Уже исполняю. Чем кончилось — напишу в чат.'));
   if (more > 0) e.append(el('p', 'dim', `Осталось в очереди: ${more}. Придут следующей порцией.`));
-  e.append(w, row(button(early ? 'Продолжить' : 'Вернуть', '', early ? render : undo), button('Отправить', 'main', send)));
+  e.append(w, row(...[other, button(now ? 'Закрыть' : 'Отправить', 'main', send)].filter(Boolean)));
   $('stage').append(e);
-  ending = setTimeout(send, WAIT);
+  hurry = 0;
+  ending = setTimeout(send, time);
 }
 
-function send() {
+let hurry = 0;                            // сколько раз подождали последнее письмо
+async function send() {
   clearTimeout(ending);
   if (sent || !log.length) return;
+  if (post && waiting().length && hurry++ < 10) { ending = setTimeout(send, 300); return; }
+  const rest = waiting();
+  sent = true;
+  if (!rest.length) {                     // всё уже у Джарвиса: осталось сказать, что закрываем
+    await Promise.race([bye(), pause(1200)]);
+    try { tg.close(); } catch (e) { /* открыто не в Telegram */ }
+    return;
+  }
   const fail = () => {
     sent = false;
+    for (const r of rest) r.ok = false;
     save();
     const w = $('stage').querySelector('.wait');
     if (w) w.replaceWith(el('p', 'err', 'Не отправилось. Решения сохранены: закройте окно и откройте карточки кнопкой под полем ввода.'));
   };
-  sent = true;
+  post = null;                            // курьера нет или он не ответил: остаток — одним ответом
+  for (const r of rest) r.ok = true;
   save();
-  try { tg.sendData(answer(log)); } catch (e) { fail(); return; }
+  try { tg.sendData(mark ? JSON.stringify(letter(rest)) : answer(rest)); } catch (e) { fail(); return; }
   setTimeout(fail, 2500);                 // после отправки Telegram сам закрывает окно; ещё открыто — значит, не ушло
 }
 
@@ -593,7 +690,11 @@ function start() {
   base = d.b;
   total = d.n;
   items = d.i;
+  post = d.c && typeof fetch === 'function' && typeof AbortController === 'function' ? d.c : null;
+  mark = post ? post[2] : '';
   restore();
+  addEventListener('pagehide', bye);      // закрыли крестиком; не успели сказать — Джарвис подождёт минуту и подведёт итог сам
+  document.addEventListener('visibilitychange', () => { if (document.hidden) bye(); });
   $('left').addEventListener('click', () => go('left'));
   $('up').addEventListener('click', () => go('up'));
   $('right').addEventListener('click', () => go('right'));

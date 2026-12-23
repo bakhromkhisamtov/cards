@@ -5,7 +5,7 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 const $ = id => document.getElementById(id);
 const LIMIT = 4096;                       // байт в одном ответе боту (предел Telegram)
-const WAIT = 4000, WHY_WAIT = 9000;       // мс до автоматической отправки: успеть отменить последний свайп или назвать причину
+const WAIT = 4000;                        // мс до автоматической отправки: успеть отменить последний свайп
 const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит'], ['own', 'Своя причина']];
 const QUICK = ['Короче', 'Проще', 'Без имени', 'Вежливее'];
 const NAMES = {                           // подписи действий: карточка, напоминание, неактуальные
@@ -260,51 +260,27 @@ function render() {
   status();
 }
 
-function status() {                       // строка под карточкой
+function status() {                       // строка под карточкой: что решено по предыдущей — всегда с её именем
   const a = $('after'), x = left()[0], last = log[log.length - 1];
   a.replaceChildren();
   if (!x) return;
-  const back = el('button', 'link', 'Вернуть');
-  back.addEventListener('click', undo);
-  const p = el('p');
-  if (refused(last)) {
-    const [line, chips] = reasons(last, status, 'Отклонено. Почему?');
-    line.append(back);
-    a.append(line, chips);
-    return;
-  }
-  const same = group(x);
   if (last) {
-    p.append(el('span', 'dim', { a: { c: 'Согласовано', n: 'Прочитано', s: 'Неактуальные закрою' }[kind(last.x)], r: kind(last.x) === 's' ? 'Оставлено' : 'Прочитано',
-      e: kind(last.x) === 'n' ? 'Поручено' : 'Перепишу', t: 'Отправлю ваш текст', l: 'Вернётся через 2 часа' }[last.act]), back);
+    const y = kind(last.x), p = el('p'), was = el('span', 'was dim'), back = el('button', 'link', 'Вернуть');
+    const what = { a: { c: 'согласовано', n: 'прочитано', s: 'Неактуальные закрою' }[y], r: { c: 'отклонено', n: 'прочитано', s: 'Оставлено' }[y],
+      e: y === 'n' ? 'поручено' : 'перепишу', t: 'отправлю ваш текст', l: 'вернётся через 2 часа' }[last.act];
+    if (y !== 's') was.append(el('span', 'name', last.x.h));
+    was.append(el('span', '', y === 's' ? what : ' — ' + what));
+    back.addEventListener('click', undo);
+    p.append(was, back);
     a.append(p);
   }
+  const same = group(x);
   if (same.length > 1) {
     const b = el('button', 'chip', `Согласовать все напоминания: ${same.length}`), chips = el('div', 'chips');
     b.addEventListener('click', () => all(same));
     chips.append(b);
     a.append(chips);
   } else if (!last) a.append(el('p', 'hint', x.o ? 'Выберите вариант и смахните вправо' : kind(x) === 'c' ? 'Вправо — да, влево — нет, вверх — править' : ''));
-}
-
-// Почему отклонено: готовые причины или своими словами. redo — перерисовать место, где они показаны; ask — вопрос.
-const refused = r => r && r.act === 'r' && kind(r.x) === 'c';
-function reasons(rec, redo, ask) {
-  const p = el('p'), chips = el('div', 'chips four'), [key, text] = rec.extra;
-  p.append(el('span', 'dim', text ? 'Отклонено: ' + text : ask));
-  for (const [k, name] of REASONS) {
-    const b = el('button', 'chip', name);
-    b.setAttribute('aria-pressed', key === k);
-    b.addEventListener('click', () => {
-      if (k === 'own') return explain(rec, redo);
-      rec.extra = key === k ? [] : [k];
-      buzz('selectionChanged');
-      save();
-      redo();
-    });
-    chips.append(b);
-  }
-  return [p, chips];
 }
 
 // Напоминания по одному контролю можно согласовать разом — но только простые: без вариантов и без замечаний к тексту.
@@ -363,6 +339,7 @@ function drag(c, s, x) {
   });
   c.addEventListener('pointermove', e => {
     if (e.pointerId !== id) return;
+    if (e.pointerType === 'mouse' && !e.buttons) { reset(); return back(); }      // кнопку мыши отпустили мимо карточки
     dx = e.clientX - x0;
     dy = e.clientY - y0;
     if (!axis) {
@@ -409,7 +386,9 @@ function drag(c, s, x) {
 function go(side) {
   const x = left()[0];
   if (!x || !$('sheet').hidden) return;
-  if (side === 'up') { if (NAMES[kind(x)].up) edit(x); } else decide(side === 'right' ? 'a' : 'r');
+  if (side === 'up') { if (NAMES[kind(x)].up) edit(x); }
+  else if (side === 'left' && kind(x) === 'c') refuse(x);
+  else decide(side === 'right' ? 'a' : 'r');
 }
 
 // ---------- лист снизу ----------
@@ -497,31 +476,40 @@ function edit(x) {
   focus();
 }
 
-function explain(rec, redo) {             // своя причина отказа: на ней Джарвис учится
-  const area = el('textarea'), err = el('p', 'err'), was = rec.extra[0] === 'own' ? rec.extra[1] : '';
-  const ok = button('Сохранить', 'main', () => {
-    const text = area.value.trim(), extra = text ? ['own', text] : [];
-    if (size(answer(log.map(r => r === rec ? { ...r, extra } : r))) > LIMIT) {
-      err.textContent = 'Не поместится вместе с остальными решениями: сократите.';
+// Почему отклоняете — спрашиваем до того, как карточка уйдёт: кнопки под следующей карточкой принимали за её собственные.
+const whys = {};                          // начатый текст причины по карточке: закрытый случайно лист его не теряет
+function refuse(x) {
+  const c = $('stage').querySelector('.card.top'), g = el('div', 'grid'), quiet = (text, fn) => { const b = el('button', 'link', text); b.addEventListener('click', fn); return b; };
+  c.classList.remove('drag');
+  c.style.transform = 'translateX(-4%) rotate(-2deg)';
+  c.querySelectorAll('.stamp').forEach(s => { s.style.opacity = +s.classList.contains('no'); });
+  for (const [key, name] of REASONS) g.append(button(name, '', () => { if (key === 'own') explain(x); else { close(); decide('r', key); } }));
+  const last = row(quiet('Отмена', close), quiet('Без причины', () => { close(); decide('r'); }));
+  last.classList.add('ends');
+  sheet(el('h2', '', 'Почему отклоняете?'), el('p', 'dim', x.h), g, last);
+  onClose = back;
+}
+function explain(x) {                     // своими словами: на этом Джарвис учится
+  const area = el('textarea'), err = el('p', 'err');
+  const ok = button('Отклонить', 'main', () => {
+    const text = area.value.trim();
+    if (size(answer([...log, { x, act: 'r', extra: ['own', text] }])) > LIMIT) {
+      err.textContent = 'Не поместится вместе с остальными решениями: сократите или сначала отправьте их — «Готово».';
       err.hidden = false;
       return;
     }
-    rec.extra = extra;
-    save();
     close();
+    decide('r', 'own', text);
   });
-  const check = () => { ok.disabled = !area.value.trim() && !was; err.hidden = true; };
-  clearTimeout(ending);                   // пока пишет, ничего не отправляем; закроет лист — отсчёт начнётся заново
-  $('stage').querySelectorAll('.wait i').forEach(i => { i.style.animationPlayState = 'paused'; });
-  area.value = was;
+  const check = () => { whys[x.k] = area.value; ok.disabled = !area.value.trim(); err.hidden = true; };
+  area.value = whys[x.k] || '';
   area.maxLength = 500;
   area.placeholder = 'Например: этим занимается другой отдел, такое мне не показывай';
   area.setAttribute('aria-label', 'Почему карточка не подошла');
   area.addEventListener('input', check);
   check();
-  sheet(el('h2', '', 'Почему отклонили?'), el('p', 'dim', rec.x.h), area,
-    el('p', 'dim small', 'Учту сразу, а вечером сделаю правило, если случай не разовый.'), err, row(button('Отмена', '', close), ok));
-  onClose = redo;
+  sheet(el('h2', '', 'Почему отклоняете?'), el('p', 'dim', x.h), area,
+    el('p', 'dim small', 'Учту сразу, а вечером сделаю правило, если случай не разовый.'), err, row(button('Назад', '', () => refuse(x)), ok));
   area.focus({ preventScroll: true });
 }
 
@@ -544,8 +532,7 @@ function all(same) {
 
 // ---------- итог ----------
 function finish(early) {
-  clearTimeout(ending);
-  const e = el('div', 'end'), n = {}, last = log[log.length - 1];
+  const e = el('div', 'end'), n = {};
   for (const r of log) {
     const y = kind(r.x), key = r.act === 'e' ? (y === 'n' ? 'Поручить Джарвису' : 'Переписать') : r.act === 'l' ? 'Вернуть через 2 часа' :
       y === 'n' ? 'Прочитано' : y === 's' ? (r.act === 'a' ? 'Закрыть неактуальные' : 'Оставить неактуальные') : r.act === 'r' ? 'Отклонить' : 'Отправить';
@@ -565,16 +552,9 @@ function finish(early) {
   w.append(i);
   e.append(el('h1', '', 'Решения приняты'), t);
   if (more > 0) e.append(el('p', 'dim', `Осталось в очереди: ${more}. Придут следующей порцией.`));
-  if (refused(last)) {                    // у последней карточки строки с причинами под колодой уже нет
-    const why = el('div', 'reason');
-    why.append(...reasons(last, () => finish(early), `«${last.x.h}» — почему отклонили?`));
-    e.append(why);
-  }
-  const ms = refused(last) && !last.extra.length ? WHY_WAIT : WAIT;
-  i.style.animationDuration = ms + 'ms';
   e.append(w, row(button(early ? 'Продолжить' : 'Вернуть', '', early ? render : undo), button('Отправить', 'main', send)));
   $('stage').append(e);
-  ending = setTimeout(send, ms);
+  ending = setTimeout(send, WAIT);
 }
 
 function send() {
@@ -619,6 +599,8 @@ function start() {
   $('right').addEventListener('click', () => go('right'));
   $('done').addEventListener('click', () => { clearTimeout(ending); finish(true); });
   $('veil').addEventListener('click', close);
+  // Пока лист выезжает, нажатия не считаются: второе касание по «Отклонить» попадало бы в кнопку, которая появилась под пальцем.
+  $('sheet').addEventListener('click', e => { if (e.currentTarget.getAnimations && e.currentTarget.getAnimations().length) { e.stopPropagation(); e.preventDefault(); } }, true);
   addEventListener('keydown', e => {
     if (!$('sheet').hidden) { if (e.key === 'Escape') close(); return; }
     const side = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up' }[e.key];

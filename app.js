@@ -514,7 +514,7 @@ function finish(early) {
   const t = el('table'), b = el('tbody');
   for (const k in n) { const r = el('tr'); r.append(el('td', '', k), el('td', '', n[k])); b.append(r); }
   t.append(b);
-  const more = left().length + total - items.length, w = el('div', 'wait'), i = el('i');
+  const more = left().filter(x => kind(x) !== 's').length + total - items.length, w = el('div', 'wait'), i = el('i');
   w.append(i);
   e.append(el('h1', '', 'Решения приняты'), t);
   if (more > 0) e.append(el('p', 'dim', `Осталось в очереди: ${more}. Придут следующей порцией.`));

@@ -123,10 +123,12 @@ dl .wide { grid-column: 1 / -1; opacity: .7; }
 .stamp.up { bottom: 64px; left: 50%; color: var(--link); transform: translateX(-50%); }
 
 /* строка под карточкой: причина отказа и отмена; место занято всегда, чтобы ничего не прыгало */
-.after { flex: none; height: 88px; padding-top: 14px; font-size: 14px; }
+.after { flex: none; height: 118px; padding-top: 10px; font-size: 14px; }
 .after p { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 24px; }
+.after p span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .after .link { min-height: 24px; font-size: 14px; }
 .chips { display: flex; gap: 6px; margin-top: 4px; }
+.chips.four { display: grid; grid-template-columns: 1fr 1fr; }
 .chip { flex: 1 1 auto; height: 32px; padding: 0 9px; border-radius: 16px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; white-space: nowrap; }
 .chip[aria-pressed=true] { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .after .hint { justify-content: center; text-align: center; opacity: .7; }
@@ -148,6 +150,7 @@ dl .wide { grid-column: 1 / -1; opacity: .7; }
 .sheet h2 { font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
 .sheet .long { min-height: 0; overflow-y: auto; }
 .sheet .box { margin-top: 0; }
+.sheet .small { font-size: 14px; }
 .tabs { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 12px; background: var(--soft); }
 .tabs button { height: 38px; border-radius: 9px; font-size: 15px; }
 .tabs [aria-selected=true] { background: var(--card); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
@@ -162,17 +165,20 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .btn:disabled { opacity: .45; }
 
 /* итог */
-.end { display: flex; flex-direction: column; justify-content: center; align-items: stretch; height: 100%; gap: 18px; padding: 0 6px; }
-.end h1 { margin: 0; font-size: 24px; text-align: center; }
+.end { display: flex; flex-direction: column; align-items: stretch; height: 100%; gap: 18px; padding: 14px 6px 4px; overflow-y: auto; overscroll-behavior: contain; }
+.end > :last-child { margin-bottom: auto; }
+.end h1 { margin: auto 0 0; font-size: 24px; text-align: center; }
 .end table { width: 100%; border-collapse: collapse; font-size: 16px; }
 .end td { padding: 10px 2px; border-top: 1px solid var(--line); }
 .end tr:first-child td { border-top: 0; }
 .end td:last-child { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .end p { text-align: center; font-size: 15px; }
+.reason span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.reason .chips { margin-top: 8px; }
 .wait { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .wait i { display: block; height: 100%; background: var(--accent); transform-origin: left; animation: run 4s linear forwards; }
 @keyframes run { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
 @media (max-width: 345px) { .chip { padding: 0 6px; font-size: 12px; } .app { padding-left: 10px; padding-right: 10px; } }
-@media (max-height: 540px) { .after { height: 78px; padding-top: 10px; } .act { height: 52px; } .head { height: 44px; } }
+@media (max-height: 540px) { .after { height: 104px; padding-top: 4px; } .chip { height: 30px; } .act { height: 52px; } .head { height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .card, .card.out, .bar i { transition-duration: .01s; } .sheet { animation: none; } }

@@ -5,8 +5,8 @@
 const tg = window.Telegram && window.Telegram.WebApp;
 const $ = id => document.getElementById(id);
 const LIMIT = 4096;                       // байт в одном ответе боту (предел Telegram)
-const WAIT = 4000;                        // мс до автоматической отправки: успеть отменить последний свайп
-const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит']];
+const WAIT = 4000, WHY_WAIT = 9000;       // мс до автоматической отправки: успеть отменить последний свайп или назвать причину
+const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит'], ['own', 'Своя причина']];
 const QUICK = ['Короче', 'Проще', 'Без имени', 'Вежливее'];
 const NAMES = {                           // подписи действий: карточка, напоминание, неактуальные
   c: { left: 'Отклонить', up: 'Править', right: 'Согласовать' },
@@ -267,16 +267,10 @@ function status() {                       // строка под карточк�
   const back = el('button', 'link', 'Вернуть');
   back.addEventListener('click', undo);
   const p = el('p');
-  if (last && last.act === 'r' && kind(last.x) === 'c') {
-    p.append(el('span', 'dim', 'Отклонено. Почему?'), back);
-    const chips = el('div', 'chips');
-    for (const [key, name] of REASONS) {
-      const b = el('button', 'chip', name);
-      b.setAttribute('aria-pressed', last.extra[0] === key);
-      b.addEventListener('click', () => { last.extra = last.extra[0] === key ? [] : [key]; buzz('selectionChanged'); save(); status(); });
-      chips.append(b);
-    }
-    a.append(p, chips);
+  if (refused(last)) {
+    const [line, chips] = reasons(last, status, 'Отклонено. Почему?');
+    line.append(back);
+    a.append(line, chips);
     return;
   }
   const same = group(x);
@@ -291,6 +285,26 @@ function status() {                       // строка под карточк�
     chips.append(b);
     a.append(chips);
   } else if (!last) a.append(el('p', 'hint', x.o ? 'Выберите вариант и смахните вправо' : kind(x) === 'c' ? 'Вправо — да, влево — нет, вверх — править' : ''));
+}
+
+// Почему отклонено: готовые причины или своими словами. redo — перерисовать место, где они показаны; ask — вопрос.
+const refused = r => r && r.act === 'r' && kind(r.x) === 'c';
+function reasons(rec, redo, ask) {
+  const p = el('p'), chips = el('div', 'chips four'), [key, text] = rec.extra;
+  p.append(el('span', 'dim', text ? 'Отклонено: ' + text : ask));
+  for (const [k, name] of REASONS) {
+    const b = el('button', 'chip', name);
+    b.setAttribute('aria-pressed', key === k);
+    b.addEventListener('click', () => {
+      if (k === 'own') return explain(rec, redo);
+      rec.extra = key === k ? [] : [k];
+      buzz('selectionChanged');
+      save();
+      redo();
+    });
+    chips.append(b);
+  }
+  return [p, chips];
 }
 
 // Напоминания по одному контролю можно согласовать разом — но только простые: без вариантов и без замечаний к тексту.
@@ -399,6 +413,7 @@ function go(side) {
 }
 
 // ---------- лист снизу ----------
+let onClose = null;                       // что сделать, когда лист закроют любым способом
 function sheet(...parts) {
   const s = $('sheet');
   s.replaceChildren(...parts);
@@ -409,6 +424,9 @@ function close() {
   $('sheet').hidden = $('veil').hidden = true;
   if (document.activeElement) document.activeElement.blur();
   buttonBack(false);
+  const then = onClose;
+  onClose = null;
+  if (then) then();
 }
 function buttonBack(on) { if (tg && tg.BackButton) try { on ? tg.BackButton.show() : tg.BackButton.hide(); } catch (e) { /* старый Telegram */ } }
 function button(text, cls, fn) { const b = el('button', 'btn ' + cls, text); b.addEventListener('click', fn); return b; }
@@ -479,6 +497,34 @@ function edit(x) {
   focus();
 }
 
+function explain(rec, redo) {             // своя причина отказа: на ней Джарвис учится
+  const area = el('textarea'), err = el('p', 'err'), was = rec.extra[0] === 'own' ? rec.extra[1] : '';
+  const ok = button('Сохранить', 'main', () => {
+    const text = area.value.trim(), extra = text ? ['own', text] : [];
+    if (size(answer(log.map(r => r === rec ? { ...r, extra } : r))) > LIMIT) {
+      err.textContent = 'Не поместится вместе с остальными решениями: сократите.';
+      err.hidden = false;
+      return;
+    }
+    rec.extra = extra;
+    save();
+    close();
+  });
+  const check = () => { ok.disabled = !area.value.trim() && !was; err.hidden = true; };
+  clearTimeout(ending);                   // пока пишет, ничего не отправляем; закроет лист — отсчёт начнётся заново
+  $('stage').querySelectorAll('.wait i').forEach(i => { i.style.animationPlayState = 'paused'; });
+  area.value = was;
+  area.maxLength = 500;
+  area.placeholder = 'Например: этим занимается другой отдел, такое мне не показывай';
+  area.setAttribute('aria-label', 'Почему карточка не подошла');
+  area.addEventListener('input', check);
+  check();
+  sheet(el('h2', '', 'Почему отклонили?'), el('p', 'dim', rec.x.h), area,
+    el('p', 'dim small', 'Учту сразу, а вечером сделаю правило, если случай не разовый.'), err, row(button('Отмена', '', close), ok));
+  onClose = redo;
+  area.focus({ preventScroll: true });
+}
+
 function confirmHard(x) {
   sheet(el('h2', '', 'Отправить как есть?'), box('Проверьте:', x.w.join('; ')),
     row(button('Править', '', () => { close(); edit(x); }), button('Отправить', 'main', () => { close(); decide('a', null, 1); })));
@@ -498,7 +544,8 @@ function all(same) {
 
 // ---------- итог ----------
 function finish(early) {
-  const e = el('div', 'end'), n = {};
+  clearTimeout(ending);
+  const e = el('div', 'end'), n = {}, last = log[log.length - 1];
   for (const r of log) {
     const y = kind(r.x), key = r.act === 'e' ? (y === 'n' ? 'Поручить Джарвису' : 'Переписать') : r.act === 'l' ? 'Вернуть через 2 часа' :
       y === 'n' ? 'Прочитано' : y === 's' ? (r.act === 'a' ? 'Закрыть неактуальные' : 'Оставить неактуальные') : r.act === 'r' ? 'Отклонить' : 'Отправить';
@@ -518,9 +565,16 @@ function finish(early) {
   w.append(i);
   e.append(el('h1', '', 'Решения приняты'), t);
   if (more > 0) e.append(el('p', 'dim', `Осталось в очереди: ${more}. Придут следующей порцией.`));
+  if (refused(last)) {                    // у последней карточки строки с причинами под колодой уже нет
+    const why = el('div', 'reason');
+    why.append(...reasons(last, () => finish(early), `«${last.x.h}» — почему отклонили?`));
+    e.append(why);
+  }
+  const ms = refused(last) && !last.extra.length ? WHY_WAIT : WAIT;
+  i.style.animationDuration = ms + 'ms';
   e.append(w, row(button(early ? 'Продолжить' : 'Вернуть', '', early ? render : undo), button('Отправить', 'main', send)));
   $('stage').append(e);
-  ending = setTimeout(send, WAIT);
+  ending = setTimeout(send, ms);
 }
 
 function send() {

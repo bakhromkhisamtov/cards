@@ -11,6 +11,7 @@ const HOLD = 3000;                        // мс: переданное сраз
 const PATIENCE = 8000;                    // мс: сколько ждём ответа Telegram, прежде чем повторить
 const GAP = 1000;                         // мс между письмами: чаще раза в секунду Telegram просит не писать
 const LOST = 180000;                      // мс: решения дошли, а кнопка всё та же — значит, до Джарвиса они не добрались
+const OLD = 3600000;                      // мс: решение не дошло и столько пролежало в телефоне — само не уйдёт, карточку покажем снова
 const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит'], ['own', 'Своя причина']];
 const QUICK = ['Короче', 'Проще', 'Без имени', 'Вежливее'];
 const NAMES = {                           // подписи действий: карточка, напоминание, неактуальные
@@ -141,9 +142,9 @@ function add(...recs) {                   // решение принято: за
   save();
 }
 
-// Закрыли окно, не отправив, — решения не пропадают: при следующем открытии те же карточки уже решены. Дошедшие до Джарвиса помним,
-// пока открывают ту же кнопку: в новой карточка появляется, только если вернулась. Новой кнопки давно нет — письма курьера потерялись,
-// и решения уйдут по-старому, одним ответом.
+// Закрыли окно, не отправив, — решения не пропадают: откроют ту же кнопку — карточки уже решены. В новой кнопке карточка появляется,
+// только если решения по ней нет или Джарвис её вернул, поэтому прежнее решение забываем: оно могло дойти, а ответ потеряться.
+// Решения дошли, а новой кнопки давно нет — письма курьера потерялись, и они уйдут по-старому, одним ответом.
 const KEEP = 'cards';
 function save() {
   const rest = waiting().length;
@@ -155,21 +156,25 @@ function save() {
 }
 function restore() {
   try {
-    const was = JSON.parse(localStorage.getItem(KEEP) || '{"d":[]}'), got = was.ok || [], same = !!mark && was.s === mark;
-    const lost = same && got.includes(1) && Date.now() - was.t > LOST;
-    if (lost) post = null;
-    was.d.forEach(([k, act, d, ...extra], i) => {
-      const x = items.find(i => i.k === k && i.d === d), ok = !!got[i] && !lost;
-      if (x && (!got[i] || same)) log.push({ x, act, extra, ok, at: 0 });
-    });
+    const was = JSON.parse(localStorage.getItem(KEEP) || '{"d":[]}'), got = was.ok || [], age = Date.now() - was.t;
+    const lost = got.includes(1) && age > LOST;
+    if ((was.s || '') === mark) {
+      if (lost) post = null;
+      was.d.forEach(([k, act, d, ...extra], i) => {
+        const x = items.find(i => i.k === k && i.d === d), ok = !!got[i] && !lost;
+        if (x && (ok || !post || age < OLD)) log.push({ x, act, extra, ok, at: 0 });
+      });
+    }
   } catch (e) { log = []; }
+  told = !waiting().length;
   pump();
 }
 
 // ---------- курьер ----------
 let post = null;                          // [ключ второго бота, бот Джарвиса, ключ этой кнопки]; null — решения уходят, когда закроют страницу
 let mark = '';                            // ключ этой кнопки: по нему видно, что открыли ту же
-let busy = false, told = true, gone = 0;  // письмо в пути; Джарвис знает, что страницу закрыли; когда ушло последнее письмо
+let told = true;                          // страницу закрыли или свернули, и новых решений с тех пор нет
+let gone = 0, soon = 0, due = 0, fails = 0;                                // когда ушло последнее письмо; таймер следующего и его время; сбои подряд
 const load = Date.now();
 let count = 0;
 
@@ -191,27 +196,31 @@ function batch() {                        // недошедшие решения
   }
   return rows;
 }
-async function pump() {                   // по одному письму за раз: порядок решений сохраняется, быстрые свайпы едут вместе
-  if (!post || busy || !waiting().length) return;
-  busy = true;
-  if (gone + GAP > Date.now()) await pause(gone + GAP - Date.now());
-  const rows = batch(), body = letter(rows);
-  for (const r of rows) r.at = r.at || Date.now();
-  for (let n = 1; post && rows.length; n++) {
-    gone = Date.now();
-    const a = await mail(body);
-    if (a.ok) { for (const r of rows) r.ok = true; break; }
-    if (a.error_code && a.error_code !== 429 && a.error_code < 500) post = null;      // курьеру закрыли доступ: остальное — одним ответом
-    else await pause(a.parameters && a.parameters.retry_after ? a.parameters.retry_after * 1000 : Math.min(n * 1500, 9000));
-  }
-  busy = false;
-  save();
-  pump();
+// Новое решение не ждёт ответа на прошлое письмо: связь бывает плохой, а «Вернуть» должно успеть. Быстрые свайпы едут вместе.
+function pump(wait = 0) {
+  const at = Math.max(Date.now() + wait, gone + GAP);
+  if (!post || !waiting().length || soon && due <= at) return;
+  clearTimeout(soon);
+  due = at;
+  soon = setTimeout(() => { soon = 0; if (post && waiting().length) give(batch()); }, at - Date.now());
 }
-function bye() {                          // окно закрывают: итог нужен сразу, а недошедшее — ещё одним письмом
+async function give(rows) {               // одно письмо: дошло — эти решения больше не повторяем, нет — чуть позже ещё раз
+  const body = letter(rows);
+  if (told) body.e = 1;                   // страницу закрыли: Джарвис подведёт итог, как только всё исполнит
+  gone = Date.now();
+  for (const r of rows) r.at = r.at || gone;
+  const a = await mail(body), limit = a.parameters && a.parameters.retry_after;
+  if (a.ok) { fails = 0; for (const r of rows) r.ok = true; }
+  else if (a.error_code && a.error_code !== 429 && a.error_code < 500) post = null;   // курьеру закрыли доступ: остальное — одним ответом
+  else if (limit) gone = Date.now() + limit * 1000 - GAP;                  // раньше писать не дадут
+  save();
+  if (!a.ok) pump(Math.min(++fails * 1500, 9000));
+  else if (waiting().some(r => !r.at)) pump();
+}
+function bye() {                          // окно закрывают или сворачивают: итог нужен сразу, недошедшее — ещё одним письмом
   if (!post || told) return null;
   told = true;
-  return mail({ ...letter(batch()), e: 1 });
+  return give(batch());
 }
 const fresh = r => !r.ok || Date.now() - r.at < HOLD;                      // решение ещё можно вернуть
 
@@ -648,7 +657,7 @@ async function send() {
   clearTimeout(ending);
   if (sent || !log.length) return;
   if (post && waiting().length && hurry++ < 10) { ending = setTimeout(send, 300); return; }
-  const rest = waiting();
+  const rest = batch();
   sent = true;
   if (!rest.length) {                     // всё уже у Джарвиса: осталось сказать, что закрываем
     await Promise.race([bye(), pause(1200)]);

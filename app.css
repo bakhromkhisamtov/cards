@@ -67,6 +67,8 @@ button { border: 0; background: none; padding: 0; cursor: pointer; touch-action:
 .bar i { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform .25s ease-out; }
 .link { min-height: 44px; padding: 0 4px; color: var(--link); font-size: 15px; font-weight: 600; white-space: nowrap; }
 
+.head, .after, .acts { touch-action: none; }      /* текст карточки листается и отсюда: см. gestures в app.js */
+
 /* колода */
 .stage { position: relative; flex: 1 1 auto; min-height: 0; }
 .card {
@@ -89,7 +91,7 @@ button { border: 0; background: none; padding: 0; cursor: pointer; touch-action:
 .card.drag { transition: none; cursor: grabbing; }
 .card.out { transition: transform .26s ease-in, opacity .26s ease-in; opacity: 0; pointer-events: none; }
 .scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 18px 14px; transition: opacity .18s; touch-action: none; scrollbar-width: thin; }
-.scroll.long { touch-action: pan-y; }
+.card.more .scroll { -webkit-mask-image: linear-gradient(#000 calc(100% - 34px), transparent); mask-image: linear-gradient(#000 calc(100% - 34px), transparent); }      /* ниже есть ещё текст */
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; line-height: 1.4; }
 .hot { color: var(--no); font-weight: 600; }
 h1 { margin-top: 6px; font-size: 20px; line-height: 1.28; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; text-wrap: balance; }

@@ -272,7 +272,7 @@ function card(x, cls) {
   } else {
     if (x.s) {                            // пояснение — три строки, чтобы сразу был виден сам ответ; нажатие раскрывает
       const p = el('p', 'why dim', x.s);
-      p.addEventListener('click', () => { p.classList.toggle('open'); fit(s); });
+      p.addEventListener('click', () => { p.classList.toggle('open'); hint(s); });
       s.append(p);
     }
     if (x.f) {
@@ -314,12 +314,13 @@ function card(x, cls) {
   return c;
 }
 
-const fit = s => s.classList.toggle('long', s.scrollHeight > s.clientHeight + 1);      // длинная карточка листается пальцем
+const hint = s => s.parentElement.classList.toggle('more', s.scrollHeight - s.clientHeight - s.scrollTop > 6);      // ниже есть ещё текст
 
 // ---------- показ ----------
 function render() {
   clearTimeout(ending);
   const q = left(), x = q[0], stage = $('stage');
+  face = g = null;
   stage.querySelectorAll('.card:not(.out), .end').forEach(e => e.remove());
   $('acts').hidden = $('after').hidden = $('head').hidden = !x;
   $('done').hidden = !log.length;
@@ -331,9 +332,11 @@ function render() {
   const c = card(x, 'top');
   stage.append(c);
   const s = c.querySelector('.scroll');
-  fit(s);
-  drag(c, s, x);
+  hint(s);
+  s.addEventListener('scroll', () => hint(s), { passive: true });
+  if (window.ResizeObserver) new ResizeObserver(() => hint(s)).observe(s);      // Telegram меняет высоту окна и после показа
   const names = NAMES[kind(x)];
+  face = { c, s, names };
   $('acts').classList.toggle('two', !names.left || !names.up);
   for (const side of ['left', 'up', 'right']) {
     $(side).hidden = !names[side];
@@ -418,59 +421,97 @@ function shake() { back(); buzz('notificationOccurred', 'warning'); }
 function note(text) { clearTimeout(fade); $('after').replaceChildren(el('p', 'hint', text)); }
 
 // ---------- жесты ----------
-function drag(c, s, x) {
-  const names = NAMES[kind(x)], stamp = k => c.querySelector('.stamp.' + k);
-  let id = null, x0, y0, t0, dx = 0, dy = 0, axis = '', over = false;
-  const far = () => Math.min(120, c.offsetWidth * .3), high = 96;
-  const reset = () => { id = null; axis = ''; dx = dy = 0; over = false; };
-  c.addEventListener('pointerdown', e => {
-    if (id !== null || e.button || c.classList.contains('out')) return;
-    id = e.pointerId; x0 = e.clientX; y0 = e.clientY; t0 = e.timeStamp;
+// Куда ведут палец, решает страница, а не телефон: большой палец идёт дугой и начинает вбок, телефон считал это свайпом, и длинный текст
+// не листался. Поэтому направление уточняется по ходу: повели вверх — карточка возвращается на место, а текст едет за пальцем.
+let roll = 0, rolled = -1e4;              // текст едет сам после взмаха; когда он остановился
+function coast(s, v) {                    // v — точек в мс; замедляется, как обычная прокрутка на iPhone
+  let at = s.scrollTop, was = performance.now();
+  const step = now => {
+    const dt = Math.max(0, Math.min(50, now - was)), end = s.scrollHeight - s.clientHeight;
+    was = now;
+    at = Math.max(0, Math.min(end, at + v * dt));
+    v *= .998 ** dt;
+    s.scrollTop = at;
+    rolled = performance.now();
+    roll = s.isConnected && Math.abs(v) > .03 && (v > 0 ? at < end : at > 0) ? requestAnimationFrame(step) : 0;
+  };
+  roll = requestAnimationFrame(step);
+}
+
+let face = null;                          // карточка на экране: c — сама, s — её текст, names — подписи действий
+let g = null;                             // жест, который идёт сейчас. axis: x — свайп, y — «править», s — листаем текст
+const room = () => face.s.scrollHeight - face.s.clientHeight;
+const stamps = on => face.c.querySelectorAll('.stamp').forEach(e => { e.style.opacity = Math.max(0, Math.min(1, on(e.classList))); });
+
+function gestures() {
+  const app = $('app'), far = () => Math.min(120, face.c.offsetWidth * .3), high = 96;
+  const stop = e => { e.stopPropagation(); e.preventDefault(); };
+  app.addEventListener('pointerdown', e => {
+    if (e.button || !e.isPrimary || !face || !$('sheet').hidden) return;
+    const y = e.clientY, at = face.s.scrollTop;
+    g = { id: e.pointerId, x0: e.clientX, y0: y, t0: e.timeStamp, dx: 0, dy: 0, axis: '', way: [{ x: e.clientX, y, t: e.timeStamp }],
+      on: face.c.contains(e.target),      // мимо карточки, с кнопок и строки под ней, — только листаем: большой палец лежит там
+      low: at >= room() - 2 && performance.now() - rolled > 400,           // текст дочитан: вверх — «править»; разогнался и упёрся в конец — ещё нет
+      held: !!roll, from: at, at, y1: y }; // held — касание остановило текст, это не нажатие
+    cancelAnimationFrame(roll);
+    roll = 0;
   });
-  c.addEventListener('pointermove', e => {
-    if (e.pointerId !== id) return;
-    if (e.pointerType === 'mouse' && !e.buttons) { reset(); return back(); }      // кнопку мыши отпустили мимо карточки
-    dx = e.clientX - x0;
-    dy = e.clientY - y0;
-    if (!axis) {
-      if (Math.hypot(dx, dy) < 9) return;
-      if (Math.abs(dx) > Math.abs(dy)) axis = 'x';
-      else if (dy < 0 && names.up && s.scrollTop + s.clientHeight >= s.scrollHeight - 2) axis = 'y';
-      else { reset(); return; }
-      try { c.setPointerCapture(id); } catch (err) { /* указатель уже отпущен */ }
-      c.classList.add('drag');
+  // Что сильнее, вбок или вверх-вниз: весь путь и последние 90 мс поровну. Сменить решение труднее, чем принять.
+  function turn(e) {
+    const { axis, dx, dy, on, low, way } = g;
+    if (!axis && Math.hypot(dx, dy) < 9) return;
+    const h = Math.abs(dx) + Math.abs(e.clientX - way[0].x), v = Math.abs(dy) + Math.abs(e.clientY - way[0].y);
+    const side = axis === 'x' ? v < h * 1.25 : axis ? h > v * 1.25 : h > v;
+    const now = side ? (on ? 'x' : '') : on && low && dy < 0 && face.names.up ? 'y' : room() > 1 && e.pointerType !== 'mouse' ? 's' : '';
+    g.firm = now === 's' && Math.abs(dy) > 48;                             // листаем уже точно
+    if (now === axis) return;
+    if (!axis) try { face.c.setPointerCapture(g.id); } catch (err) { /* указатель уже отпущен */ }
+    if (axis === 's') face.s.scrollTop = g.at = g.from;
+    if (now === 's') g.y1 = e.clientY;    // текст трогается с места, а не прыгает к пальцу
+    if (now === 'x' || now === 'y') { stamps(() => 0); face.c.classList.add('drag'); } else back();
+    g.axis = now;
+    g.over = false;
+  }
+  app.addEventListener('pointermove', e => {
+    if (!g || e.pointerId !== g.id) return;
+    if (e.pointerType === 'mouse' && !e.buttons) { g = null; return back(); }      // кнопку мыши отпустили мимо карточки
+    const dx = g.dx = e.clientX - g.x0, dy = g.dy = e.clientY - g.y0;
+    g.way.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
+    while (g.way.length > 2 && e.timeStamp - g.way[0].t > 90) g.way.shift();
+    if (!g.firm) turn(e);
+    if (g.axis === 's') {
+      face.s.scrollTop = g.at = Math.max(0, Math.min(room(), g.at + g.y1 - e.clientY));
+      g.y1 = e.clientY;
     }
-    const now = axis === 'x' ? Math.abs(dx) > far() : -dy > high;
-    if (now !== over) { over = now; if (now) buzz('impactOccurred', 'light'); }
-    if (axis === 'x') {
-      c.style.transform = `translate(${dx}px, ${Math.abs(dx) * .06}px) rotate(${dx / 26}deg)`;
-      stamp('ok').style.opacity = Math.max(0, Math.min(1, dx / far()));
-      stamp('no').style.opacity = Math.max(0, Math.min(1, -dx / far()));
-    } else {
-      c.style.transform = `translateY(${Math.min(0, dy)}px)`;
-      stamp('up').style.opacity = Math.max(0, Math.min(1, -dy / high));
-    }
+    if (g.axis !== 'x' && g.axis !== 'y') return;
+    const x = g.axis === 'x', over = x ? Math.abs(dx) > far() : -dy > high;
+    if (over !== g.over) { g.over = over; if (over) buzz('impactOccurred', 'light'); }
+    face.c.style.transform = x ? `translate(${dx}px, ${Math.abs(dx) * .06}px) rotate(${dx / 26}deg)` : `translateY(${Math.min(0, dy)}px)`;
+    stamps(is => x ? (is.contains('ok') ? dx : is.contains('no') ? -dx : 0) / far() : is.contains('up') ? -dy / high : 0);
   });
   const end = e => {
-    if (e.pointerId !== id) return;
-    const speed = Math.max(1, e.timeStamp - t0), was = axis, X = dx, Y = dy, cancel = e.type === 'pointercancel';
-    reset();
-    if (!was) return;
-    c.addEventListener('click', stop, { capture: true, once: true });      // отпускание после сдвига — не нажатие
-    setTimeout(() => c.removeEventListener('click', stop, { capture: true }), 50);
-    if (!cancel && was === 'x' && (Math.abs(X) > far() || Math.abs(X) > 45 && Math.abs(X) / speed > .55)) return go(X > 0 ? 'right' : 'left');
-    if (!cancel && was === 'y' && (-Y > high || -Y > 45 && -Y / speed > .55)) { back(); return go('up'); }
-    back();
+    if (!g || e.pointerId !== g.id) return;
+    const { axis, dx, dy, t0, way, held } = g, time = Math.max(1, e.timeStamp - t0), ok = e.type !== 'pointercancel';
+    const X = Math.abs(dx), a = way[0], b = way[way.length - 1], flick = d => d > 45 && d / time > .55;
+    g = null;
+    if (axis || held) {                   // отпускание после сдвига — не нажатие
+      app.addEventListener('click', stop, { capture: true, once: true });
+      setTimeout(() => app.removeEventListener('click', stop, { capture: true }), 50);
+    }
+    if (axis === 's') {
+      const v = ok && b.t > a.t && e.timeStamp - b.t < 60 ? (a.y - b.y) / (b.t - a.t) : 0;
+      rolled = performance.now();
+      if (Math.abs(v) > .1) coast(face.s, Math.max(-4, Math.min(4, v)));
+      return;
+    }
+    if (ok && axis === 'x' && X > Math.abs(dy) && (X > far() || flick(X))) return go(dx > 0 ? 'right' : 'left');
+    if (axis) back();
+    if (ok && axis === 'y' && (-dy > high || flick(-dy))) go('up');
   };
-  const stop = e => { e.stopPropagation(); e.preventDefault(); };
-  c.addEventListener('pointerup', end);
-  c.addEventListener('pointercancel', end);
-  // Взмах вверх у нижнего края длинного текста — тоже «править».
-  if (names.up) {
-    let from = null;
-    s.addEventListener('touchstart', e => { from = s.classList.contains('long') && s.scrollTop + s.clientHeight >= s.scrollHeight - 2 ? e.touches[0].clientY : null; }, { passive: true });
-    s.addEventListener('touchend', e => { if (from !== null && from - e.changedTouches[0].clientY > high) go('up'); from = null; }, { passive: true });
-  }
+  app.addEventListener('pointerup', end);
+  app.addEventListener('pointercancel', end);
+  // Палец ведём мы: иначе окно Telegram может забрать его себе.
+  app.addEventListener('touchmove', e => { if (g && Math.hypot(g.dx, g.dy) >= 9 && e.cancelable) e.preventDefault(); }, { passive: false });
 }
 
 function go(side) {
@@ -623,6 +664,7 @@ function all(same) {
 // ---------- итог ----------
 function finish(early) {
   const e = el('div', 'end'), n = {};
+  face = g = null;
   for (const r of log) {
     const y = kind(r.x), key = r.act === 'e' ? (y === 'n' ? 'Поручить Джарвису' : 'Переписать') : r.act === 'l' ? 'Вернуть через 2 часа' :
       y === 'n' ? 'Прочитано' : y === 's' ? (r.act === 'a' ? 'Закрыть неактуальные' : 'Оставить неактуальные') : r.act === 'r' ? 'Отклонить' : 'Отправить';
@@ -704,6 +746,7 @@ function start() {
   restore();
   addEventListener('pagehide', bye);      // закрыли крестиком; не успели сказать — Джарвис подождёт минуту и подведёт итог сам
   document.addEventListener('visibilitychange', () => { if (document.hidden) bye(); });
+  gestures();
   $('left').addEventListener('click', () => go('left'));
   $('up').addEventListener('click', () => go('up'));
   $('right').addEventListener('click', () => go('right'));

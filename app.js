@@ -14,8 +14,9 @@ const LOST = 180000;                      // мс: решения дошли, а
 const OLD = 3600000;                      // мс: решение не дошло и столько пролежало в телефоне — само не уйдёт, карточку покажем снова
 const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит'], ['own', 'Своя причина']];
 const QUICK = ['Короче', 'Проще', 'Без имени', 'Вежливее'];
-const NAMES = {                           // подписи действий: карточка, напоминание, неактуальные
+const NAMES = {                           // подписи действий: карточка, текст для мессенджера, напоминание, неактуальные
   c: { left: 'Отклонить', up: 'Править', right: 'Согласовать' },
+  m: { left: 'Отклонить', up: 'Править', right: 'Скопировать' },
   n: { left: '', up: 'Поручить', right: 'Прочитано' },
   s: { left: 'Оставить', up: '', right: 'Закрыть все' },
 };
@@ -127,6 +128,7 @@ let ending = 0;                           // таймер автоматичес
 let sent = false;
 
 const kind = x => x.y || 'c';
+const named = x => NAMES[x.m ? 'm' : kind(x)];
 const left = () => { const seen = new Set(log.map(r => r.x.k)); return items.filter(x => !seen.has(x.k)); };
 const line = r => [r.x.k, r.act, r.x.d, ...r.extra];
 const answer = rows => JSON.stringify({ d: rows.map(line) });
@@ -258,7 +260,7 @@ function box(name, text) {
 }
 
 function card(x, cls) {
-  const c = el('article', 'card ' + cls), s = el('div', 'scroll'), meta = el('div', 'meta'), foot = el('div', 'foot'), y = kind(x);
+  const c = el('article', 'card ' + cls), s = el('div', 'scroll'), meta = el('div', 'meta'), foot = el('div', 'foot'), y = kind(x), names = named(x);
   if (x.u) meta.append(el('span', 'hot', 'Срочно'));
   meta.append(el('span', 'dim', y === 'n' ? 'Напоминание' : y === 's' ? 'Порядок в очереди' : x.t + (x.e ? ', после правки' : '')));
   if (x.a) meta.append(el('span', 'dim', when(x.a)));
@@ -309,7 +311,7 @@ function card(x, cls) {
     foot.append(b);
   }
   c.append(s, foot);
-  for (const [side, name] of [['ok', NAMES[y].right], ['no', NAMES[y].left || NAMES[y].right], ['up', NAMES[y].up]])
+  for (const [side, name] of [['ok', names.right], ['no', names.left || names.right], ['up', names.up]])
     if (name) c.append(el('div', 'stamp ' + side, name));
   return c;
 }
@@ -335,7 +337,7 @@ function render() {
   hint(s);
   s.addEventListener('scroll', () => hint(s), { passive: true });
   if (window.ResizeObserver) new ResizeObserver(() => hint(s)).observe(s);      // Telegram меняет высоту окна и после показа
-  const names = NAMES[kind(x)];
+  const names = named(x);
   face = { c, s, names };
   $('acts').classList.toggle('two', !names.left || !names.up);
   for (const side of ['left', 'up', 'right']) {
@@ -353,7 +355,7 @@ function status() {                       // строка под карточк�
   if (!x) return;
   if (last) {
     const y = kind(last.x), p = el('p'), was = el('span', 'was dim'), back = el('button', 'link', 'Вернуть'), can = fresh(last), now = !can;
-    const what = { a: { c: now ? 'исполняю' : 'согласовано', n: 'прочитано', s: now ? 'Неактуальные закрываю' : 'Неактуальные закрою' }[y],
+    const what = { a: { c: last.x.m ? (last.got ? 'текст скопирован' : 'текст пришлю в чат') : now ? 'исполняю' : 'согласовано', n: 'прочитано', s: now ? 'Неактуальные закрываю' : 'Неактуальные закрою' }[y],
       r: { c: 'отклонено', n: 'прочитано', s: 'Оставлено' }[y], e: y === 'n' ? 'поручено' : now ? 'переписываю' : 'перепишу',
       t: now ? 'отправляю ваш текст' : 'отправлю ваш текст', l: 'вернётся через 2 часа' }[last.act];
     if (y !== 's') was.append(el('span', 'name', last.lot ? `Напоминания: ${log.filter(r => r.lot === last.lot).length}` : last.x.h));
@@ -371,13 +373,28 @@ function status() {                       // строка под карточк�
     b.addEventListener('click', () => all(same));
     chips.append(b);
     a.append(chips);
-  } else if (!last) a.append(el('p', 'hint', x.o ? 'Выберите вариант и смахните вправо' : kind(x) === 'c' ? 'Вправо — да, влево — нет, вверх — править' : ''));
+  } else if (!last) a.append(el('p', 'hint', x.o ? 'Выберите вариант и смахните вправо' : x.m ? 'Вправо — скопировать текст, влево — не нужен' :
+    kind(x) === 'c' ? 'Вправо — да, влево — нет, вверх — править' : ''));
 }
 
 // Напоминания по одному контролю можно согласовать разом — но только простые: без вариантов и без замечаний к тексту.
-const group = x => x.g ? left().filter(i => i.g === x.g && kind(i) === 'c' && !i.o && !i.x) : [];
+const group = x => x.g ? left().filter(i => i.g === x.g && kind(i) === 'c' && !i.o && !i.x && !i.m) : [];
 
 // ---------- решения ----------
+// Текст для WhatsApp и Telegram отправляют руками: свайп кладёт его в буфер обмена. Телефон разрешает это не после всякого свайпа,
+// поэтому тот же текст Джарвис присылает и в чат, а строка под карточкой говорит, что вышло.
+function copy(text, rec) {
+  const a = el('textarea', 'clip');
+  a.value = text;
+  a.readOnly = true;                      // иначе выезжает клавиатура
+  document.body.append(a);
+  a.select();
+  a.setSelectionRange(0, text.length);
+  try { rec.got = document.execCommand('copy'); } catch (e) { rec.got = false; }
+  a.remove();
+  if (!rec.got && navigator.clipboard) navigator.clipboard.writeText(text).then(() => { rec.got = true; status(); }, () => { /* придёт в чат */ });
+}
+
 function decide(act, ...extra) {
   const x = left()[0];
   if (!x || sent) return false;
@@ -388,6 +405,7 @@ function decide(act, ...extra) {
   }
   const rec = { x, act, extra };
   if (size(answer([...waiting(), rec])) > LIMIT) { back(); note('Ответ получился длинным: сначала отправьте принятые решения — «Готово»'); return false; }
+  if (act === 'a' && x.m) copy(x.o ? x.o[picked[x.k]] : x.p, rec);
   add(rec);
   const c = $('stage').querySelector('.card.top');
   if (c) {
@@ -517,7 +535,7 @@ function gestures() {
 function go(side) {
   const x = left()[0];
   if (!x || !$('sheet').hidden) return;
-  if (side === 'up') { if (NAMES[kind(x)].up) edit(x); }
+  if (side === 'up') { if (named(x).up) edit(x); }
   else if (side === 'left' && kind(x) === 'c') refuse(x);
   else decide(side === 'right' ? 'a' : 'r');
 }
@@ -645,8 +663,8 @@ function explain(x) {                     // своими словами: на �
 }
 
 function confirmHard(x) {
-  sheet(el('h2', '', 'Отправить как есть?'), box('Проверьте:', x.w.join('; ')),
-    row(button('Править', '', () => { close(); edit(x); }), button('Отправить', 'main', () => { close(); decide('a', null, 1); })));
+  sheet(el('h2', '', x.m ? 'Взять текст как есть?' : 'Отправить как есть?'), box('Проверьте:', x.w.join('; ')),
+    row(button('Править', '', () => { close(); edit(x); }), button(x.m ? 'Скопировать' : 'Отправить', 'main', () => { close(); decide('a', null, 1); })));
 }
 
 function all(same) {
@@ -667,7 +685,7 @@ function finish(early) {
   face = g = null;
   for (const r of log) {
     const y = kind(r.x), key = r.act === 'e' ? (y === 'n' ? 'Поручить Джарвису' : 'Переписать') : r.act === 'l' ? 'Вернуть через 2 часа' :
-      y === 'n' ? 'Прочитано' : y === 's' ? (r.act === 'a' ? 'Закрыть неактуальные' : 'Оставить неактуальные') : r.act === 'r' ? 'Отклонить' : 'Отправить';
+      y === 'n' ? 'Прочитано' : y === 's' ? (r.act === 'a' ? 'Закрыть неактуальные' : 'Оставить неактуальные') : r.act === 'r' ? 'Отклонить' : r.x.m ? 'Отправите сами' : 'Отправить';
     n[key] = (n[key] || 0) + (y === 's' && r.act === 'a' ? r.x.r.length : 1);
   }
   $('stage').querySelectorAll('.card:not(.out), .end').forEach(c => c.remove());

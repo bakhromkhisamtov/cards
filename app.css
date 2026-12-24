@@ -158,6 +158,7 @@ dl .wide { grid-column: 1 / -1; opacity: .7; }
 .tabs [aria-selected=true] { background: var(--card); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
 textarea { width: 100%; min-height: 104px; max-height: 38vh; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: transparent; resize: none; line-height: 1.45; field-sizing: content; }
 textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.clip { position: fixed; top: 0; left: 0; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; opacity: 0; font-size: 16px; }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick .chip { flex: 0 0 auto; background: transparent; padding: 0 13px; }
 .err { color: var(--no); font-size: 14px; }

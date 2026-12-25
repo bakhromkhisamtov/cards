@@ -12,6 +12,7 @@ const PATIENCE = 8000;                    // мс: сколько ждём от�
 const GAP = 1000;                         // мс между письмами: чаще раза в секунду Telegram просит не писать
 const LOST = 180000;                      // мс: решения дошли, а кнопка всё та же — значит, до Джарвиса они не добрались
 const OLD = 3600000;                      // мс: решение не дошло и столько пролежало в телефоне — само не уйдёт, карточку покажем снова
+const WEEK = 7 * 864e5;                   // мс: столько помним, какие карточки уже решены
 const REASONS = [['no', 'Отвечать не нужно'], ['self', 'Отвечу сам'], ['wrong', 'Не подходит'], ['own', 'Своя причина']];
 const QUICK = ['Короче', 'Проще', 'Без имени', 'Вежливее'];
 const NAMES = {                           // подписи действий: карточка, текст для мессенджера, напоминание, неактуальные
@@ -120,7 +121,7 @@ function read() {
 }
 
 // ---------- состояние ----------
-let base = '', total = 0, items = [];
+let base = '', total = 0, items = [], made = 0;                            // made — когда сделана кнопка, с которой открыли страницу
 let log = [];                             // решения по порядку: {x, act, extra}; at — когда отдали курьеру, ok — дошло, lot — согласовано списком
 let offs = [];                            // отмены решений, которые курьер уже взял
 let picked = {};                          // выбранный вариант ответа по карточке
@@ -148,9 +149,27 @@ function add(...recs) {                   // решение принято: за
 // только если решения по ней нет или Джарвис её вернул, поэтому прежнее решение забываем: оно могло дойти, а ответ потеряться.
 // Решения дошли, а новой кнопки давно нет — письма курьера потерялись, и они уйдут по-старому, одним ответом.
 const KEEP = 'cards';
+// Отданное Джарвису помним отдельно: ключ карточки → [когда сделана кнопка, с которой решали; когда решили]. В чате может остаться старая
+// кнопка, и с неё решённое предлагалось бы снова и снова. Кнопка новее — карточку вернул Джарвис, её показываем.
+const PAST = 'past';
+let past = {};
+function remember() {
+  const got = new Set(log.filter(r => r.ok).map(r => r.x.k)), t = Date.now(), had = k => past[k] ? past[k][0] : 0;
+  for (const { k } of items) if (got.has(k)) { if (had(k) < made) past[k] = [made, t]; } else if (had(k) === made) delete past[k];
+  for (const k in past) if (t - past[k][1] > WEEK) delete past[k];
+  localStorage.setItem(PAST, JSON.stringify(past));
+}
+function recall() {                       // убрать решённое; возвращает, что убрали
+  try { past = JSON.parse(localStorage.getItem(PAST)) || {}; } catch (e) { past = {}; }
+  const mine = new Set(log.map(r => r.x.k)), old = items.filter(({ k }) => !mine.has(k) && past[k] && past[k][0] >= made);
+  items = items.filter(x => !old.includes(x));
+  total -= old.length;
+  return old;
+}
 function save() {
   const rest = waiting().length;
   try {
+    remember();
     if (rest || mark && log.length) localStorage.setItem(KEEP, JSON.stringify({ s: mark, t: Date.now(), d: log.map(line), ok: log.map(r => r.ok ? 1 : 0) }));
     else localStorage.removeItem(KEEP);
   } catch (e) { /* хранилище может быть выключено */ }
@@ -227,13 +246,12 @@ function bye() {                          // окно закрывают или 
 const fresh = r => !r.ok || Date.now() - r.at < HOLD;                      // решение ещё можно вернуть
 
 // ---------- карточка ----------
-function when(a) {
-  if (!a) return '';
-  const t = new Date(2000 + +a.slice(0, 2), a.slice(2, 4) - 1, +a.slice(4, 6), +a.slice(6, 8), +a.slice(8, 10)), now = new Date();
+function day(t) {
+  const now = new Date(), time = [t.getHours(), t.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
   const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5);
-  const time = a.slice(6, 8) + ':' + a.slice(8, 10);
   return days === 0 ? 'сегодня, ' + time : days === 1 ? 'вчера, ' + time : t.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
 }
+const when = a => a ? day(new Date(2000 + +a.slice(0, 2), a.slice(2, 4) - 1, +a.slice(4, 6), +a.slice(6, 8), +a.slice(8, 10))) : '';
 
 const TAG = /\[USER=\d+\]([\s\S]*?)\[\/USER\]/g;
 function rich(e, text) {                  // упоминания Битрикса — именем, ссылки — нажимаются
@@ -738,6 +756,15 @@ async function send() {
   setTimeout(fail, 2500);                 // после отправки Telegram сам закрывает окно; ещё открыто — значит, не ушло
 }
 
+function again(old) {                     // открыли старую кнопку: всё, что под ней, уже решено
+  const e = el('div', 'end');
+  e.append(el('h1', '', 'Эти карточки вы уже решили'),
+    el('p', 'dim', `Решения ушли: ${day(new Date(Math.max(...old.map(x => past[x.k][1]))))}. Следующие карточки придут в чат с новой кнопкой.`),
+    row(button('Показать снова', '', () => { items = old; total += old.length; render(); }), button('Закрыть', 'main', () => tg && tg.close())));
+  $('acts').hidden = $('after').hidden = $('head').hidden = true;
+  $('stage').append(e);
+}
+
 // ---------- запуск ----------
 function start() {
   const dark = () => document.documentElement.classList.toggle('dark', tg && tg.platform !== 'unknown' ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
@@ -759,9 +786,11 @@ function start() {
   base = d.b;
   total = d.n;
   items = d.i;
+  made = d.t || 0;
   post = d.c && typeof fetch === 'function' && typeof AbortController === 'function' ? d.c : null;
   mark = post ? post[2] : '';
   restore();
+  const old = recall();
   addEventListener('pagehide', bye);      // закрыли крестиком; не успели сказать — Джарвис подождёт минуту и подведёт итог сам
   document.addEventListener('visibilitychange', () => { if (document.hidden) bye(); });
   gestures();
@@ -777,6 +806,6 @@ function start() {
     const side = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up' }[e.key];
     if (side) { e.preventDefault(); go(side); } else if (e.key === 'Backspace') undo();
   });
-  render();
+  if (old.length && !items.length) again(old); else render();
 }
 start();

@@ -150,7 +150,8 @@ function add(...recs) {                   // решение принято: за
 // Решения дошли, а новой кнопки давно нет — письма курьера потерялись, и они уйдут по-старому, одним ответом.
 const KEEP = 'cards';
 // Отданное Джарвису помним отдельно: ключ карточки → [когда сделана кнопка, с которой решали; когда решили]. В чате может остаться старая
-// кнопка, и с неё решённое предлагалось бы снова и снова. Кнопка новее — карточку вернул Джарвис, её показываем.
+// кнопка, и с неё решённое предлагалось бы снова и снова. Кнопка новее — карточку вернул Джарвис, её показываем. Время кнопки не
+// названо — она от прошлой версии: всё, что ждёт решения, давно под новой.
 const PAST = 'past';
 let past = {};
 function remember() {
@@ -161,7 +162,7 @@ function remember() {
 }
 function recall() {                       // убрать решённое; возвращает, что убрали
   try { past = JSON.parse(localStorage.getItem(PAST)) || {}; } catch (e) { past = {}; }
-  const mine = new Set(log.map(r => r.x.k)), old = items.filter(({ k }) => !mine.has(k) && past[k] && past[k][0] >= made);
+  const mine = new Set(log.map(r => r.x.k)), old = items.filter(({ k }) => !mine.has(k) && (!made || past[k] && past[k][0] >= made));
   items = items.filter(x => !old.includes(x));
   total -= old.length;
   return old;
@@ -758,9 +759,10 @@ async function send() {
 
 function again(old) {                     // открыли старую кнопку: всё, что под ней, уже решено
   const e = el('div', 'end');
-  e.append(el('h1', '', 'Эти карточки вы уже решили'),
-    el('p', 'dim', `Решения ушли: ${day(new Date(Math.max(...old.map(x => past[x.k][1]))))}. Следующие карточки придут в чат с новой кнопкой.`),
-    row(button('Показать снова', '', () => { items = old; total += old.length; render(); }), button('Закрыть', 'main', () => tg && tg.close())));
+  e.append(el('h1', '', made ? 'Эти карточки вы уже решили' : 'Кнопка устарела'),
+    el('p', 'dim', made ? `Решения ушли: ${day(new Date(Math.max(...old.map(x => past[x.k][1]))))}. Следующие карточки придут в чат с новой кнопкой.`
+      : 'Она от прошлой очереди. Всё, что ещё ждёт решения, есть под новой кнопкой в чате.'),
+    row(button(made ? 'Показать снова' : 'Показать всё равно', '', () => { items = old; total += old.length; render(); }), button('Закрыть', 'main', () => tg && tg.close())));
   $('acts').hidden = $('after').hidden = $('head').hidden = true;
   $('stage').append(e);
 }
